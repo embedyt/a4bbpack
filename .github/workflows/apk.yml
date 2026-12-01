@@ -1,0 +1,239 @@
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Setup Java
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build web
+        run: npm run build
+
+      - name: Scale UI to 90%
+        run: |
+          python3 - << 'EOF'
+          from pathlib import Path
+
+          dist = Path("dist")
+          if dist.exists():
+              for css_file in dist.rglob("*.css"):
+                  text = css_file.read_text(encoding="utf-8")
+                  if "zoom: 0.9" not in text and "zoom:0.9" not in text:
+                      css_file.write_text("html,body{zoom:0.9;}\n" + text, encoding="utf-8")
+          EOF
+
+      - name: Add Android platform
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+
+      - name: Sync Capacitor
+        run: npx cap sync android
+
+      - name: Set version alpha0.1.6fix
+        run: |
+          python3 - << 'EOF'
+          from pathlib import Path
+          import re
+
+          gradle = Path("android/app/build.gradle")
+          if gradle.exists():
+              text = gradle.read_text(encoding="utf-8")
+              text = re.sub(r"versionCode\s+\d+", "versionCode 16", text)
+              text = re.sub(r'versionName\s+"[^"]+"', 'versionName "alpha0.1.6fix"', text)
+              gradle.write_text(text, encoding="utf-8")
+          EOF
+
+      - name: Apply app icon
+        run: |
+          python3 -m pip install -q Pillow
+          python3 - << 'EOF'
+          from pathlib import Path
+          from PIL import Image
+
+          src = Path("icon.png")
+          res = Path("android/app/src/main/res")
+
+          if src.exists() and res.exists():
+              img = Image.open(src).convert("RGBA")
+              sizes = {
+                  "mipmap-mdpi": 48,
+                  "mipmap-hdpi": 72,
+                  "mipmap-xhdpi": 96,
+                  "mipmap-xxhdpi": 144,
+                  "mipmap-xxxhdpi": 192,
+              }
+              for folder, px in sizes.items():
+                  out_dir = res / folder
+                  out_dir.mkdir(parents=True, exist_ok=True)
+                  resized = img.resize((px, px), Image.Resampling.LANCZOS)
+                  for name in ("ic_launcher.png", "ic_launcher_round.png", "ic_launcher_foreground.png"):
+                      resized.save(out_dir / name, format="PNG")
+          EOF
+
+      - name: Set landscape orientation
+        run: |
+          python3 - << 'EOF'
+          from pathlib import Path
+          import re
+
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          if manifest.exists():
+              text = manifest.read_text(encoding="utf-8")
+              if "android:screenOrientation=" in text:
+                  text = re.sub(r'android:screenOrientation="[^"]+"', 'android:screenOrientation="sensorLandscape"', text)
+              else:
+                  text = text.replace("<activity", '<activity\n            android:screenOrientation="sensorLandscape"', 1)
+              manifest.write_text(text, encoding="utf-8")
+          EOF
+
+      - name: Enable fullscreen
+        run: |
+          python3 - << 'EOF'
+          from pathlib import Path
+          import re
+
+          styles = Path("android/app/src/main/res/values/styles.xml")
+          if styles.exists():
+              s_text = styles.read_text(encoding="utf-8")
+              if "AppTheme.Fullscreen" not in s_text:
+                  s_text = s_text.replace(
+                      "<resources>",
+                      '<resources>\n    <style name="AppTheme.Fullscreen" parent="Theme.AppCompat.Light.NoActionBar">\n        <item name="android:windowFullscreen">true</item>\n        <item name="android:windowNoTitle">true</item>\n        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>\n    </style>'
+                  )
+              if "AppTheme.NoActionBarLaunch" in s_text and "android:windowFullscreen" not in s_text:
+                  s_text = s_text.replace(
+                      '<style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">',
+                      '<style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">\n        <item name="android:windowFullscreen">true</item>\n        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>'
+                  )
+              styles.write_text(s_text, encoding="utf-8")
+
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          if manifest.exists():
+              m_text = manifest.read_text(encoding="utf-8")
+              m_text = m_text.replace('android:theme="@style/AppTheme.NoActionBar"', 'android:theme="@style/AppTheme.Fullscreen"')
+              manifest.write_text(m_text, encoding="utf-8")
+
+          main_act = Path("android/app/src/main/java")
+          for java_file in main_act.rglob("MainActivity.java"):
+              old_text = java_file.read_text(encoding="utf-8")
+              pkg_match = re.search(r"^\s*package\s+([a-zA-Z0-9_.]+)\s*;", old_text, re.M)
+              pkg_name = pkg_match.group(1) if pkg_match else "com.example.app"
+              lines = [
+                  f"package {pkg_name};",
+                  "",
+                  "import android.os.Bundle;",
+                  "import android.view.WindowManager;",
+                  "import androidx.core.view.WindowCompat;",
+                  "import androidx.core.view.WindowInsetsCompat;",
+                  "import androidx.core.view.WindowInsetsControllerCompat;",
+                  "import com.getcapacitor.BridgeActivity;",
+                  "",
+                  "public class MainActivity extends BridgeActivity {",
+                  "    private void hideSystemBars() {",
+                  "        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);",
+                  "        getWindow().getAttributes().layoutInDisplayCutoutMode =",
+                  "            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;",
+                  "        WindowInsetsControllerCompat controller =",
+                  "            new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());",
+                  "        controller.hide(",
+                  "            WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars()",
+                  "        );",
+                  "        controller.setSystemBarsBehavior(",
+                  "            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE",
+                  "        );",
+                  "    }",
+                  "",
+                  "    @Override",
+                  "    protected void onCreate(Bundle savedInstanceState) {",
+                  "        super.onCreate(savedInstanceState);",
+                  "        hideSystemBars();",
+                  "    }",
+                  "",
+                  "    @Override",
+                  "    public void onWindowFocusChanged(boolean hasFocus) {",
+                  "        super.onWindowFocusChanged(hasFocus);",
+                  "        if (hasFocus) {",
+                  "            hideSystemBars();",
+                  "        }",
+                  "    }",
+                  "}",
+              ]
+              java_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          EOF
+
+      - name: Configure signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > android/app/release.keystore
+          python3 - << 'EOF'
+          from pathlib import Path
+          import os
+
+          gradle = Path("android/app/build.gradle")
+          if gradle.exists():
+              text = gradle.read_text(encoding="utf-8")
+              store_pw = os.environ["KEYSTORE_PASSWORD"].replace("\\", "\\\\").replace('"', '\\"')
+              key_alias = os.environ["KEY_ALIAS"].replace("\\", "\\\\").replace('"', '\\"')
+              key_pw = os.environ["KEY_PASSWORD"].replace("\\", "\\\\").replace('"', '\\"')
+
+              signing_lines = [
+                  "signingConfigs {",
+                  "        release {",
+                  '            storeFile file("release.keystore")',
+                  f'            storePassword "{store_pw}"',
+                  f'            keyAlias "{key_alias}"',
+                  f'            keyPassword "{key_pw}"',
+                  "        }",
+                  "    }",
+                  "    buildTypes {",
+              ]
+              if "signingConfigs" not in text:
+                  text = text.replace("buildTypes {", "\n".join(signing_lines), 1)
+
+              text = text.replace(
+                  "debug {\n",
+                  "debug {\n            signingConfig signingConfigs.release\n",
+                  1
+              )
+              gradle.write_text(text, encoding="utf-8")
+          EOF
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: sludge-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
