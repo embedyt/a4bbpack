@@ -1,0 +1,8 @@
+{
+  "name": "Remix r-a4bb",
+  "description": "Tactical bodycam CQB shooter with realistic dynamic lighting, weapon customization, destructible cover, mobile touchscreen controls, and positional Web Audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

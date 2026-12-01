@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">axon-4</string>
+    <string name="title_activity_main">axon-4</string>
+    <string name="package_name">rainmark.a4bb.app</string>
+    <string name="custom_url_scheme">rainmark.a4bb.app</string>
+</resources>
